@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: Copyright (c) 2025-2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { render, screen } from '@/test-utils'
+import { render, screen, fireEvent, waitFor, act } from '@/test-utils'
 import userEvent from '@testing-library/user-event'
 import { vi, describe, test, expect, beforeEach } from 'vitest'
-import { ResearchPanel } from './ResearchPanel'
+import { ResearchPanel, FALLBACK_WIDE_WIDTH } from './ResearchPanel'
 
 const mockCloseRightPanel = vi.fn()
 let mockRightPanel: string | null = 'research'
@@ -31,7 +31,13 @@ interface MockChatState {
   isDeepResearchStreaming: boolean
   deepResearchJobId: string | null
   reportContent: string
-  deepResearchCitations: Array<{ id: string; url: string; content: string; timestamp: Date }>
+  deepResearchCitations: Array<{
+    id: string
+    url: string
+    content: string
+    timestamp: Date
+    isCited?: boolean
+  }>
   deepResearchFiles: Array<{ id: string; filename: string }>
   deepResearchAgents: unknown[]
   deepResearchTodos: unknown[]
@@ -91,6 +97,8 @@ describe('ResearchPanel', () => {
     mockRightPanel = 'research'
     mockChatState = { ...defaultChatState }
     mockIsLoadJobDataLoading = false
+    mockLoadResearchPanelTab.mockResolvedValue(true)
+    mockImportStreamOnly.mockResolvedValue(true)
   })
 
   describe('panel visibility', () => {
@@ -183,7 +191,7 @@ describe('ResearchPanel', () => {
       mockRightPanel = 'citations'
       render(<ResearchPanel isAuthenticated={true} />)
 
-      expect(screen.getByText('Cited sources will appear here.')).toBeInTheDocument()
+      expect(screen.getByText('Sources the agent reads will appear here.')).toBeInTheDocument()
     })
 
     test('citations lists deep-research citations when present', () => {
@@ -201,8 +209,41 @@ describe('ResearchPanel', () => {
       }
       render(<ResearchPanel isAuthenticated={true} />)
 
-      expect(screen.getByText('A cited finding')).toBeInTheDocument()
-      expect(screen.queryByText('Cited sources will appear here.')).not.toBeInTheDocument()
+      expect(screen.getByText('example.com')).toBeInTheDocument()
+      expect(screen.queryByText('Sources the agent reads will appear here.')).not.toBeInTheDocument()
+    })
+
+    test('citations consolidates cited and uncited sources behind the All/Cited filter', () => {
+      mockRightPanel = 'citations'
+      mockChatState = {
+        ...defaultChatState,
+        deepResearchCitations: [
+          {
+            id: 'read',
+            url: 'https://read.example',
+            content: 'Read but not cited',
+            timestamp: new Date('2026-05-01T00:00:00Z'),
+            isCited: false,
+          },
+          {
+            id: 'cited',
+            url: 'https://cited.example',
+            content: 'Cited in report',
+            timestamp: new Date('2026-05-02T00:00:00Z'),
+            isCited: true,
+          },
+        ],
+      }
+      render(<ResearchPanel isAuthenticated={true} />)
+
+      expect(screen.getAllByRole('radio').map((radio) => radio.textContent)).toEqual([
+        'All',
+        'Cited (1)',
+      ])
+      expect(screen.getByText('Cited in report')).toBeInTheDocument()
+      expect(screen.getByText('Other sources found')).toBeInTheDocument()
+      expect(screen.getByText('cited.example')).toBeInTheDocument()
+      expect(screen.getByText('read.example')).toBeInTheDocument()
     })
 
     test('artifacts shows an empty state when there are no files', () => {
@@ -253,6 +294,130 @@ describe('ResearchPanel', () => {
     })
   })
 
+  describe('resize grip', () => {
+    const getPanelWidth = () =>
+      (screen.getByTestId('research-panel') as HTMLElement).style.width
+
+    test('exposes a resize separator only while the panel is open', () => {
+      mockRightPanel = 'research'
+      const { unmount } = render(<ResearchPanel isAuthenticated={true} />)
+      expect(screen.getByRole('separator', { name: 'Resize panel' })).toBeInTheDocument()
+      unmount()
+
+      mockRightPanel = null
+      render(<ResearchPanel isAuthenticated={true} />)
+      expect(screen.queryByTestId('research-panel-resize')).not.toBeInTheDocument()
+    })
+
+    test('nudges the width with the arrow keys', () => {
+      mockRightPanel = 'research'
+      render(<ResearchPanel isAuthenticated={true} />)
+      const grip = screen.getByRole('separator', { name: 'Resize panel' })
+
+      const expectedDefault = document.createElement('div')
+      expectedDefault.style.width = 'min(60%, 900px, 70vw)'
+      expect(getPanelWidth()).toBe(expectedDefault.style.width)
+
+      fireEvent.keyDown(grip, { key: 'ArrowLeft' })
+      const widened = getPanelWidth()
+      expect(widened).toMatch(/px$/)
+      expect(parseInt(widened, 10)).toBeGreaterThan(480)
+    })
+
+    test('clamps to the minimum width on repeated narrowing', () => {
+      mockRightPanel = 'research'
+      render(<ResearchPanel isAuthenticated={true} />)
+      const grip = screen.getByRole('separator', { name: 'Resize panel' })
+
+      for (let i = 0; i < 20; i++) {
+        fireEvent.keyDown(grip, { key: 'ArrowRight' })
+      }
+
+      expect(getPanelWidth()).toBe('480px')
+    })
+
+    test('clamps to the viewport-bounded maximum on repeated widening', () => {
+      mockRightPanel = 'research'
+      render(<ResearchPanel isAuthenticated={true} />)
+      const grip = screen.getByRole('separator', { name: 'Resize panel' })
+
+      for (let i = 0; i < 40; i++) {
+        fireEvent.keyDown(grip, { key: 'ArrowLeft' })
+      }
+
+      const max = Math.min(900, Math.round(window.innerWidth * 0.7))
+      expect(getPanelWidth()).toBe(`${max}px`)
+    })
+
+    test('tracks the pointer while dragging the grip', () => {
+      mockRightPanel = 'research'
+      render(<ResearchPanel isAuthenticated={true} />)
+      const grip = screen.getByRole('separator', { name: 'Resize panel' })
+
+      fireEvent.pointerDown(grip, { button: 0, clientX: 1000, pointerId: 1 })
+      fireEvent.pointerMove(grip, { clientX: 1100, pointerId: 1 })
+      fireEvent.pointerUp(grip, { clientX: 1100, pointerId: 1 })
+
+      expect(getPanelWidth()).toBe(`${FALLBACK_WIDE_WIDTH - 100}px`)
+    })
+
+    test('pointercancel clears the resizing state so resize does not stay stuck', () => {
+      mockRightPanel = 'research'
+      render(<ResearchPanel isAuthenticated={true} />)
+      const grip = screen.getByRole('separator', { name: 'Resize panel' })
+      const panel = screen.getByTestId('research-panel')
+
+      fireEvent.pointerDown(grip, { button: 0, clientX: 1000, pointerId: 1 })
+      expect(panel).toHaveClass('select-none')
+
+      fireEvent.pointerCancel(grip, { pointerId: 1 })
+      expect(panel).not.toHaveClass('select-none')
+
+      const widthAfterCancel = getPanelWidth()
+      fireEvent.pointerMove(grip, { clientX: 1200, pointerId: 1 })
+      expect(getPanelWidth()).toBe(widthAfterCancel)
+    })
+
+    test('exposes the resize range on the separator for assistive tech', () => {
+      mockRightPanel = 'research'
+      render(<ResearchPanel isAuthenticated={true} />)
+      const grip = screen.getByRole('separator', { name: 'Resize panel' })
+
+      expect(grip).toHaveAttribute('aria-valuemin')
+      expect(grip).toHaveAttribute('aria-valuemax')
+      expect(grip).toHaveAttribute('aria-valuenow')
+
+      const min = Number(grip.getAttribute('aria-valuemin'))
+      const max = Number(grip.getAttribute('aria-valuemax'))
+      const now = Number(grip.getAttribute('aria-valuenow'))
+      expect(min).toBeLessThan(max)
+      expect(now).toBeGreaterThanOrEqual(min)
+      expect(now).toBeLessThanOrEqual(max)
+    })
+
+    test('keeps the resize range valid when the viewport is narrower than the panel min', () => {
+      mockRightPanel = 'research'
+      const originalInnerWidth = window.innerWidth
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 600 })
+      try {
+        render(<ResearchPanel isAuthenticated={true} />)
+        const grip = screen.getByRole('separator', { name: 'Resize panel' })
+
+        const min = Number(grip.getAttribute('aria-valuemin'))
+        const max = Number(grip.getAttribute('aria-valuemax'))
+        const now = Number(grip.getAttribute('aria-valuenow'))
+        expect(min).toBeLessThanOrEqual(max)
+        expect(now).toBeGreaterThanOrEqual(min)
+        expect(now).toBeLessThanOrEqual(max)
+      } finally {
+        Object.defineProperty(window, 'innerWidth', {
+          configurable: true,
+          value: originalInnerWidth,
+        })
+      }
+    })
+  })
+
   describe('lazy data loading', () => {
     test('loads the report when the research panel opens for a job', () => {
       mockRightPanel = 'research'
@@ -268,6 +433,45 @@ describe('ResearchPanel', () => {
       render(<ResearchPanel isAuthenticated={true} />)
 
       expect(mockImportStreamOnly).toHaveBeenCalledWith('job-123')
+    })
+
+    test('does not re-attempt a failed load while the panel stays open', async () => {
+      mockRightPanel = 'research'
+      mockChatState = { ...defaultChatState, deepResearchJobId: 'job-123' }
+      mockLoadResearchPanelTab.mockResolvedValue(false)
+
+      const { rerender } = render(<ResearchPanel isAuthenticated={true}>a</ResearchPanel>)
+      expect(mockLoadResearchPanelTab).toHaveBeenCalledTimes(1)
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      mockIsLoadJobDataLoading = true
+      rerender(<ResearchPanel isAuthenticated={true}>b</ResearchPanel>)
+      mockIsLoadJobDataLoading = false
+      rerender(<ResearchPanel isAuthenticated={true}>c</ResearchPanel>)
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+
+      expect(mockLoadResearchPanelTab).toHaveBeenCalledTimes(1)
+    })
+
+    test('reopening the panel for the same job re-loads (retry on fresh open)', async () => {
+      mockRightPanel = 'research'
+      mockChatState = { ...defaultChatState, deepResearchJobId: 'job-123' }
+
+      const { rerender } = render(<ResearchPanel isAuthenticated={true}>a</ResearchPanel>)
+      expect(mockLoadResearchPanelTab).toHaveBeenCalledTimes(1)
+
+      mockRightPanel = null
+      rerender(<ResearchPanel isAuthenticated={true}>b</ResearchPanel>)
+      mockRightPanel = 'research'
+      rerender(<ResearchPanel isAuthenticated={true}>c</ResearchPanel>)
+
+      await waitFor(() => expect(mockLoadResearchPanelTab).toHaveBeenCalledTimes(2))
     })
   })
 })
