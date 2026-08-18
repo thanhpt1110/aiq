@@ -25,6 +25,7 @@ import { ChatArea } from './ChatArea'
 import { InputArea } from './InputArea'
 import { ResearchPanel } from './ResearchPanel'
 import { DataSourcesPanel } from './DataSourcesPanel'
+import { DeepResearchRail } from './DeepResearchRail'
 import { useChatStore, useDeepResearch, NoSourcesBanner } from '@/features/chat'
 import {
   hasActiveDeepResearchJob,
@@ -208,8 +209,11 @@ export const MainLayout: FC<MainLayoutProps> = ({
         {/* Data Sources Panel (Right) - push panel */}
         {isAuthenticated && <DataSourcesPanel />}
 
-        {/* Research Panel (Right) - pushes content */}
+        {/* Deep Research content panel (Right) - pushes content, opens left of the rail */}
         <ResearchPanel isAuthenticated={isAuthenticated} />
+
+        {/* Deep Research rail (far Right) - persistent navigation */}
+        <DeepResearchRail isAuthenticated={isAuthenticated} />
       </div>
     </Flex>
   )
